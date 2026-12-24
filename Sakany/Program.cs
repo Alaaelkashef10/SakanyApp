@@ -44,6 +44,7 @@ namespace Sakany
             builder.Services.AddScoped<PdfService>();
             builder.Services.AddScoped<EmailService>();
             builder.Services.AddScoped<NotificationService>();
+            builder.Services.AddScoped<IWishlistService, WishlistService>();
 
             // ─────────────────────────────────────────────
             var app = builder.Build();
