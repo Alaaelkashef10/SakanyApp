@@ -1,17 +1,17 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Sakany.Data;
 using Sakany.Models;
+using Sakany.Services;
 
 namespace Sakany.Controllers
 {
     public class AmenityController : Controller
     {
-        private readonly SakanyDbContext _context;
+        private readonly IAmenityService _amenityService;
 
-        public AmenityController(SakanyDbContext context)
+        public AmenityController(IAmenityService amenityService)
         {
-            _context = context;
+            _amenityService = amenityService;
         }
 
         private string? SessionUserID => HttpContext.Session.GetString("UserID");
@@ -19,7 +19,6 @@ namespace Sakany.Controllers
         private bool IsLoggedIn => SessionUserID != null;
         private bool IsAdmin => SessionRole == "Admin";
 
-        // ── Guard: redirect unauthenticated or non-admin users ─
         private IActionResult? AdminGuard()
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
@@ -27,32 +26,26 @@ namespace Sakany.Controllers
             return null;
         }
 
-        // ── INDEX ─────────────────────────────────────────
         public async Task<IActionResult> Index()
         {
             var guard = AdminGuard();
             if (guard != null) return guard;
 
-            return View(await _context.Amenity.OrderBy(a => a.Name).ToListAsync());
+            return View(await _amenityService.GetAllAsync());
         }
 
-        // ── DETAILS ───────────────────────────────────────
         public async Task<IActionResult> Details(string id)
         {
             var guard = AdminGuard();
             if (guard != null) return guard;
             if (id == null) return NotFound();
 
-            var amenity = await _context.Amenity
-                .Include(a => a.Property_Amenity)
-                .FirstOrDefaultAsync(a => a.ID == id);
-
+            var amenity = await _amenityService.GetByIdAsync(id, includeProperties: true);
             if (amenity == null) return NotFound();
 
             return View(amenity);
         }
 
-        // ── CREATE GET ────────────────────────────────────
         public IActionResult Create()
         {
             var guard = AdminGuard();
@@ -61,7 +54,6 @@ namespace Sakany.Controllers
             return View();
         }
 
-        // ── CREATE POST ───────────────────────────────────
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Create([Bind("Name")] Amenity amenity)
@@ -72,19 +64,14 @@ namespace Sakany.Controllers
             ModelState.Remove("PropertyAmenity");
             ModelState.Remove("ID");
 
-            // Check for duplicate name
-            var nameExists = await _context.Amenity
-                .AnyAsync(a => a.Name.ToLower() == amenity.Name.ToLower());
-            if (nameExists)
+            if (await _amenityService.NameExistsAsync(amenity.Name))
             {
                 ModelState.AddModelError("Name", "An amenity with this name already exists.");
             }
 
             if (ModelState.IsValid)
             {
-                amenity.ID = Guid.NewGuid().ToString();
-                _context.Add(amenity);
-                await _context.SaveChangesAsync();
+                await _amenityService.CreateAsync(amenity);
 
                 TempData["Success"] = $"Amenity '{amenity.Name}' created successfully.";
                 return RedirectToAction(nameof(Index));
@@ -93,20 +80,18 @@ namespace Sakany.Controllers
             return View(amenity);
         }
 
-        // ── EDIT GET ──────────────────────────────────────
         public async Task<IActionResult> Edit(string id)
         {
             var guard = AdminGuard();
             if (guard != null) return guard;
             if (id == null) return NotFound();
 
-            var amenity = await _context.Amenity.FindAsync(id);
+            var amenity = await _amenityService.GetByIdAsync(id);
             if (amenity == null) return NotFound();
 
             return View(amenity);
         }
 
-        // ── EDIT POST ─────────────────────────────────────
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Edit(string id, [Bind("ID,Name")] Amenity amenity)
@@ -117,10 +102,7 @@ namespace Sakany.Controllers
 
             ModelState.Remove("PropertyAmenity");
 
-            // Check for duplicate name (excluding current record)
-            var nameExists = await _context.Amenity
-                .AnyAsync(a => a.Name.ToLower() == amenity.Name.ToLower() && a.ID != id);
-            if (nameExists)
+            if (await _amenityService.NameExistsAsync(amenity.Name, excludeId: id))
             {
                 ModelState.AddModelError("Name", "An amenity with this name already exists.");
             }
@@ -129,13 +111,12 @@ namespace Sakany.Controllers
             {
                 try
                 {
-                    _context.Update(amenity);
-                    await _context.SaveChangesAsync();
+                    await _amenityService.UpdateAsync(amenity);
                     TempData["Success"] = $"Amenity '{amenity.Name}' updated successfully.";
                 }
                 catch (DbUpdateConcurrencyException)
                 {
-                    if (!AmenityExists(amenity.ID))
+                    if (!_amenityService.Exists(amenity.ID))
                         return NotFound();
                     throw;
                 }
@@ -145,27 +126,20 @@ namespace Sakany.Controllers
             return View(amenity);
         }
 
-        // ── DELETE GET ────────────────────────────────────
         public async Task<IActionResult> Delete(string id)
         {
             var guard = AdminGuard();
             if (guard != null) return guard;
             if (id == null) return NotFound();
 
-            var amenity = await _context.Amenity
-                .Include(a => a.Property_Amenity)
-                .FirstOrDefaultAsync(a => a.ID == id);
-
+            var amenity = await _amenityService.GetByIdAsync(id, includeProperties: true);
             if (amenity == null) return NotFound();
 
-            // Check if amenity is in use
-            var usageCount = await _context.PropertyAmenity.CountAsync(pa => pa.AmenityID == id);
-            ViewBag.UsageCount = usageCount;
+            ViewBag.UsageCount = await _amenityService.GetUsageCountAsync(id);
 
             return View(amenity);
         }
 
-        // ── DELETE POST ───────────────────────────────────
         [HttpPost, ActionName("Delete")]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> DeleteConfirmed(string id)
@@ -173,29 +147,13 @@ namespace Sakany.Controllers
             var guard = AdminGuard();
             if (guard != null) return guard;
 
-            var amenity = await _context.Amenity
-                .Include(a => a.Property_Amenity)
-                .FirstOrDefaultAsync(a => a.ID == id);
-
+            var amenity = await _amenityService.DeleteAsync(id);
             if (amenity != null)
             {
-                // Remove all property-amenity associations first
-                if (amenity.Property_Amenity?.Any() == true)
-                {
-                    _context.PropertyAmenity.RemoveRange(amenity.Property_Amenity);
-                }
-
-                _context.Amenity.Remove(amenity);
-                await _context.SaveChangesAsync();
                 TempData["Success"] = $"Amenity '{amenity.Name}' deleted successfully.";
             }
 
             return RedirectToAction(nameof(Index));
-        }
-
-        private bool AmenityExists(string id)
-        {
-            return _context.Amenity.Any(e => e.ID == id);
         }
     }
 }
