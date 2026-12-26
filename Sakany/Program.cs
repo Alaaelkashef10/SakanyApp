@@ -46,6 +46,7 @@ namespace Sakany
             builder.Services.AddScoped<NotificationService>();
             builder.Services.AddScoped<IWishlistService, WishlistService>();
 		builder.Services.AddScoped<IAmenityService, AmenityService>();
+		builder.Services.AddScoped<IContractService, ContractService>();
 
             // ─────────────────────────────────────────────
             var app = builder.Build();
