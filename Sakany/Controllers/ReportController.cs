@@ -1,18 +1,17 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
-using Microsoft.EntityFrameworkCore;
-using Sakany.Data;
 using Sakany.Models;
+using Sakany.Services;
 
 namespace Sakany.Controllers
 {
     public class ReportController : Controller
     {
-        private readonly SakanyDbContext _context;
+        private readonly IReportService _reportService;
 
-        public ReportController(SakanyDbContext context)
+        public ReportController(IReportService reportService)
         {
-            _context = context;
+            _reportService = reportService;
         }
 
         private string? SessionUserID => HttpContext.Session.GetString("UserID");
@@ -20,36 +19,21 @@ namespace Sakany.Controllers
         private bool IsLoggedIn => SessionUserID != null;
         private bool IsAdmin => SessionRole == "Admin";
 
-        // ── INDEX ─────────────────────────────────────────
         public async Task<IActionResult> Index()
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
 
-            var query = _context.Report
-                .Include(r => r.Reporter)
-                .Include(r => r.Property)
-                .AsQueryable();
-
-            if (!IsAdmin)
-                query = query.Where(r => r.ReporterID == SessionUserID);
-
-            return View(await query.OrderByDescending(r => r.CreatedAt).ToListAsync());
+            return View(await _reportService.GetReportsAsync(SessionUserID!, IsAdmin));
         }
 
-        // ── DETAILS ───────────────────────────────────────
         public async Task<IActionResult> Details(string id)
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
             if (id == null) return NotFound();
 
-            var report = await _context.Report
-                .Include(r => r.Reporter)
-                .Include(r => r.Property)
-                .FirstOrDefaultAsync(r => r.ID == id);
-
+            var report = await _reportService.GetByIdAsync(id);
             if (report == null) return NotFound();
 
-            // Users can only view their own reports unless they're Admin
             if (!IsAdmin && report.ReporterID != SessionUserID)
             {
                 TempData["Error"] = "Access denied. You can only view your own reports.";
@@ -59,37 +43,15 @@ namespace Sakany.Controllers
             return View(report);
         }
 
-        // ── CREATE GET ────────────────────────────────────
         public async Task<IActionResult> Create(string? propertyId = null)
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
 
-            // Build property dropdown - filter by user's properties if owner
-            var propertiesQuery = _context.Property.AsQueryable();
-            if (SessionRole == "Owner")
-                propertiesQuery = propertiesQuery.Where(p => p.OwnerID == SessionUserID);
+            await LoadPropertyDropdownAsync(propertyId);
 
-            var properties = await propertiesQuery
-                .OrderBy(p => p.City)
-                .ThenBy(p => p.Address)
-                .Select(p => new {
-                    p.ID,
-                    Display = $"{p.Address} - {p.City} ({p.Type})"
-                })
-                .ToListAsync();
-
-            ViewData["PropertyID"] = new SelectList(properties, "ID", "Display", propertyId);
-
-            // Pre-select property if provided
-            var report = new Report
-            {
-                PropertyID = propertyId ?? ""
-            };
-
-            return View(report);
+            return View(new Report { PropertyID = propertyId ?? "" });
         }
 
-        // ── CREATE POST ───────────────────────────────────
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Create([Bind("PropertyID,Reason")] Report report)
@@ -103,62 +65,32 @@ namespace Sakany.Controllers
             ModelState.Remove("CreatedAt");
             ModelState.Remove("ReporterID");
 
-            // Validate the property exists and belongs to owner if owner role
-            var property = await _context.Property.FindAsync(report.PropertyID);
-            if (property == null)
-            {
-                ModelState.AddModelError("PropertyID", "Selected property not found.");
-            }
-            else if (SessionRole == "Owner" && property.OwnerID != SessionUserID)
-            {
-                ModelState.AddModelError("PropertyID", "You can only report issues for your own properties.");
-            }
-
             if (ModelState.IsValid)
             {
-                report.ID = Guid.NewGuid().ToString();
-                report.ReporterID = SessionUserID!;
-                report.Status = ReportStatus.Pending;
-                report.CreatedAt = DateTime.Now;
+                var result = await _reportService.CreateAsync(report, SessionUserID!, SessionRole);
+                if (result == ReportCreateResult.Created)
+                {
+                    TempData["Success"] = "Report submitted successfully. An administrator will review it shortly.";
+                    return RedirectToAction(nameof(Index));
+                }
 
-                _context.Add(report);
-                await _context.SaveChangesAsync();
-
-                TempData["Success"] = "Report submitted successfully. An administrator will review it shortly.";
-                return RedirectToAction(nameof(Index));
+                ModelState.AddModelError("PropertyID", result == ReportCreateResult.PropertyNotFound
+                    ? "Selected property not found."
+                    : "You can only report issues for your own properties.");
             }
 
-            // Rebuild dropdown on error
-            var propertiesQuery = _context.Property.AsQueryable();
-            if (SessionRole == "Owner")
-                propertiesQuery = propertiesQuery.Where(p => p.OwnerID == SessionUserID);
-
-            var properties = await propertiesQuery
-                .OrderBy(p => p.City)
-                .ThenBy(p => p.Address)
-                .Select(p => new {
-                    p.ID,
-                    Display = $"{p.Address} - {p.City} ({p.Type})"
-                })
-                .ToListAsync();
-
-            ViewData["PropertyID"] = new SelectList(properties, "ID", "Display", report.PropertyID);
+            await LoadPropertyDropdownAsync(report.PropertyID);
 
             return View(report);
         }
 
-        // ── EDIT (Admin only - update status) ─────────────
         public async Task<IActionResult> Edit(string id)
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
             if (!IsAdmin) { TempData["Error"] = "Only administrators can update report status."; return RedirectToAction(nameof(Index)); }
             if (id == null) return NotFound();
 
-            var report = await _context.Report
-                .Include(r => r.Reporter)
-                .Include(r => r.Property)
-                .FirstOrDefaultAsync(r => r.ID == id);
-
+            var report = await _reportService.GetByIdAsync(id);
             if (report == null) return NotFound();
 
             return View(report);
@@ -171,31 +103,20 @@ namespace Sakany.Controllers
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
             if (!IsAdmin) return Forbid();
 
-            var report = await _context.Report.FindAsync(id);
-            if (report == null) return NotFound();
-
-            report.Status = status;
-            _context.Update(report);
-            await _context.SaveChangesAsync();
+            if (!await _reportService.UpdateStatusAsync(id, status)) return NotFound();
 
             TempData["Success"] = "Report status updated.";
             return RedirectToAction(nameof(Index));
         }
 
-        // ── DELETE ────────────────────────────────────────
         public async Task<IActionResult> Delete(string id)
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
             if (id == null) return NotFound();
 
-            var report = await _context.Report
-                .Include(r => r.Reporter)
-                .Include(r => r.Property)
-                .FirstOrDefaultAsync(r => r.ID == id);
-
+            var report = await _reportService.GetByIdAsync(id);
             if (report == null) return NotFound();
 
-            // Only Admin or the reporter can delete
             if (!IsAdmin && report.ReporterID != SessionUserID)
             {
                 TempData["Error"] = "Access denied.";
@@ -211,22 +132,25 @@ namespace Sakany.Controllers
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
 
-            var report = await _context.Report.FindAsync(id);
-            if (report != null)
+            var result = await _reportService.DeleteAsync(id, SessionUserID!, IsAdmin);
+            if (result == ReportDeleteResult.AccessDenied)
             {
-                // Only Admin or the reporter can delete
-                if (!IsAdmin && report.ReporterID != SessionUserID)
-                {
-                    TempData["Error"] = "Access denied.";
-                    return RedirectToAction(nameof(Index));
-                }
-
-                _context.Report.Remove(report);
-                await _context.SaveChangesAsync();
-                TempData["Success"] = "Report deleted.";
+                TempData["Error"] = "Access denied.";
+                return RedirectToAction(nameof(Index));
             }
+            if (result == ReportDeleteResult.Deleted)
+                TempData["Success"] = "Report deleted.";
 
             return RedirectToAction(nameof(Index));
+        }
+
+        private async Task LoadPropertyDropdownAsync(string? selectedPropertyId)
+        {
+            var properties = await _reportService.GetReportablePropertiesAsync(SessionUserID!, SessionRole);
+
+            ViewData["PropertyID"] = new SelectList(
+                properties.Select(p => new { p.ID, Display = $"{p.Address} - {p.City} ({p.Type})" }),
+                "ID", "Display", selectedPropertyId);
         }
     }
 }
