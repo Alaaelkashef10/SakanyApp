@@ -51,6 +51,7 @@ namespace Sakany
 		builder.Services.AddScoped<IReviewService, ReviewService>();
 		builder.Services.AddScoped<IReportService, ReportService>();
 		builder.Services.AddScoped<IUserService, UserService>();
+		builder.Services.AddScoped<IAccountService, AccountService>();
 
             // ─────────────────────────────────────────────
             var app = builder.Build();

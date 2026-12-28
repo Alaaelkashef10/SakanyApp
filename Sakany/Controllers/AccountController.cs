@@ -1,6 +1,4 @@
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using Sakany.Data;
 using Sakany.Models;
 using Sakany.Services;
 
@@ -8,18 +6,16 @@ namespace Sakany.Controllers
 {
     public class AccountController : Controller
     {
-        private readonly SakanyDbContext _context;
+        private readonly IAccountService _accountService;
 
-        public AccountController(SakanyDbContext context)
+        public AccountController(IAccountService accountService)
         {
-            _context = context;
+            _accountService = accountService;
         }
 
-        // GET: Account/Login
         [HttpGet]
         public IActionResult Login(string? returnUrl = null)
         {
-            // Already logged in -> redirect
             if (HttpContext.Session.GetString("UserID") != null)
                 return RedirectToAction("Index", "Home");
 
@@ -27,7 +23,6 @@ namespace Sakany.Controllers
             return View();
         }
 
-        // POST: Account/Login
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Login(string email, string password, string? returnUrl = null)
@@ -38,24 +33,16 @@ namespace Sakany.Controllers
                 return View();
             }
 
-            var user = await _context.User
-                .FirstOrDefaultAsync(u => u.Email == email);
-            if (user == null || !PasswordHasher.Verify(password, user.Password))
+            var user = await _accountService.LoginAsync(email, password);
+            if (user == null)
             {
                 ModelState.AddModelError("", "Invalid email or password.");
                 return View();
             }
-            
 
-            // Store session
-            HttpContext.Session.SetString("UserID", user.ID);
-            HttpContext.Session.SetString("UserName", user.Name);
-            HttpContext.Session.SetString("UserRole", user.Role.ToString());
-            HttpContext.Session.SetString("UserEmail", user.Email);
-
+            SetSession(user);
             TempData["Success"] = $"Welcome back, {user.Name}!";
 
-            // Role-based redirect
             if (!string.IsNullOrEmpty(returnUrl) && Url.IsLocalUrl(returnUrl))
                 return Redirect(returnUrl);
 
@@ -67,7 +54,6 @@ namespace Sakany.Controllers
             };
         }
 
-        // GET: Account/Register
         [HttpGet]
         public IActionResult Register()
         {
@@ -77,7 +63,6 @@ namespace Sakany.Controllers
             return View();
         }
 
-        // POST: Account/Register
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Register(string name, string email, string password,
@@ -96,41 +81,18 @@ namespace Sakany.Controllers
                 return View();
             }
 
-            var emailExists = await _context.User.AnyAsync(u => u.Email == email);
-            if (emailExists)
+            var (result, user) = await _accountService.RegisterAsync(name, email, password, phone, role);
+            if (result == RegisterResult.EmailExists)
             {
                 ModelState.AddModelError("", "An account with this email already exists.");
                 return View();
             }
 
-            // Prevent registering as Admin through the form
-            if (role == UserRole.Admin)
-                role = UserRole.Tenant;
-
-            var user = new User
-            {
-                ID = Guid.NewGuid().ToString(),
-                Name = name.Trim(),
-                Email = email.Trim().ToLower(),
-                Password = PasswordHasher.Hash(password),
-                Phone = phone?.Trim() ?? "",
-                Role = role
-            };
-
-            _context.User.Add(user);
-            await _context.SaveChangesAsync();
-
-            // Auto login after register
-            HttpContext.Session.SetString("UserID", user.ID);
-            HttpContext.Session.SetString("UserName", user.Name);
-            HttpContext.Session.SetString("UserRole", user.Role.ToString());
-            HttpContext.Session.SetString("UserEmail", user.Email);
-
-            TempData["Success"] = $"Account created successfully! Welcome, {user.Name}!";
+            SetSession(user!);
+            TempData["Success"] = $"Account created successfully! Welcome, {user!.Name}!";
             return RedirectToAction("Index", "Home");
         }
 
-        // POST: Account/Logout
         [HttpPost]
         [ValidateAntiForgeryToken]
         public IActionResult Logout()
@@ -140,22 +102,13 @@ namespace Sakany.Controllers
             return RedirectToAction("Index", "Home");
         }
 
-        // GET: Account/Profile
         public async Task<IActionResult> Profile()
         {
             var userId = HttpContext.Session.GetString("UserID");
             if (userId == null)
                 return RedirectToAction("Login");
 
-            var user = await _context.User
-                .Include(u => u.OwnedProperties)
-                .Include(u => u.ClientRequests)
-                    .ThenInclude(r => r.Property)
-                .Include(u => u.Reviews)
-                .Include(u => u.Wishlists)
-                    .ThenInclude(w => w.Property)
-                .FirstOrDefaultAsync(u => u.ID == userId);
-
+            var user = await _accountService.GetProfileAsync(userId);
             if (user == null)
             {
                 HttpContext.Session.Clear();
@@ -165,7 +118,6 @@ namespace Sakany.Controllers
             return View(user);
         }
 
-        // GET: Account/EditProfile
         [HttpGet]
         public async Task<IActionResult> EditProfile()
         {
@@ -173,7 +125,7 @@ namespace Sakany.Controllers
             if (userId == null)
                 return RedirectToAction("Login");
 
-            var user = await _context.User.FindAsync(userId);
+            var user = await _accountService.GetByIdAsync(userId);
             if (user == null)
             {
                 HttpContext.Session.Clear();
@@ -183,7 +135,6 @@ namespace Sakany.Controllers
             return View(user);
         }
 
-        // POST: Account/EditProfile
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> EditProfile(string name, string phone, string? newPassword)
@@ -192,43 +143,41 @@ namespace Sakany.Controllers
             if (userId == null)
                 return RedirectToAction("Login");
 
-            var user = await _context.User.FindAsync(userId);
-            if (user == null)
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                var current = await _accountService.GetByIdAsync(userId);
+                if (current == null)
+                {
+                    HttpContext.Session.Clear();
+                    return RedirectToAction("Login");
+                }
+                ModelState.AddModelError("", "Name is required.");
+                return View(current);
+            }
+
+            var (result, user) = await _accountService.EditProfileAsync(userId, name, phone, newPassword);
+            if (result == EditProfileResult.NotFound)
             {
                 HttpContext.Session.Clear();
                 return RedirectToAction("Login");
             }
-
-            // Validate name
-            if (string.IsNullOrWhiteSpace(name))
+            if (result == EditProfileResult.PasswordTooShort)
             {
-                ModelState.AddModelError("", "Name is required.");
+                ModelState.AddModelError("", "Password must be at least 6 characters.");
                 return View(user);
             }
 
-            user.Name = name.Trim();
-
-            if (!string.IsNullOrWhiteSpace(phone))
-                user.Phone = phone.Trim();
-
-            if (!string.IsNullOrWhiteSpace(newPassword))
-            {
-                if (newPassword.Length < 6)
-                {
-                    ModelState.AddModelError("", "Password must be at least 6 characters.");
-                    return View(user);
-                }
-                user.Password = PasswordHasher.Hash(newPassword);
-            }
-
-            _context.Update(user);
-            await _context.SaveChangesAsync();
-
-            // Update session name
-            HttpContext.Session.SetString("UserName", user.Name);
-
+            HttpContext.Session.SetString("UserName", user!.Name);
             TempData["Success"] = "Profile updated successfully.";
             return RedirectToAction("Profile");
+        }
+
+        private void SetSession(User user)
+        {
+            HttpContext.Session.SetString("UserID", user.ID);
+            HttpContext.Session.SetString("UserName", user.Name);
+            HttpContext.Session.SetString("UserRole", user.Role.ToString());
+            HttpContext.Session.SetString("UserEmail", user.Email);
         }
     }
 }
