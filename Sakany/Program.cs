@@ -3,6 +3,7 @@ using DinkToPdf.Contracts;
 using Microsoft.EntityFrameworkCore;
 using Sakany.Data;
 using Sakany.Services;
+using Sakany.Repositories;
 
 namespace Sakany
 {
@@ -54,7 +55,9 @@ namespace Sakany
 		builder.Services.AddScoped<IUserService, UserService>();
 		builder.Services.AddScoped<IAccountService, AccountService>();
 		builder.Services.AddScoped<IPropertyService, PropertyService>();
-		builder.Services.AddScoped<IStatisticsService, StatisticsService>();
+		builder.Services.AddScoped<IStatisticsService, StatisticsService>();	
+		builder.Services.AddScoped<IWishlistRepository, WishlistRepository>();
+
             // ─────────────────────────────────────────────
             var app = builder.Build();
             // ─────────────────────────────────────────────

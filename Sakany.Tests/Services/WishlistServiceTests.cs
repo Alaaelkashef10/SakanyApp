@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Sakany.Data;
 using Sakany.Models;
+using Sakany.Repositories;
 using Sakany.Services;
 
 namespace Sakany.Tests.Services
@@ -61,7 +62,7 @@ namespace Sakany.Tests.Services
         {
             using var context = CreateContext();
             await SeedAsync(context);
-            var service = new WishlistService(context);
+            var service = new WishlistService(new WishlistRepository(context));
 
             var result = await service.AddAsync("tenant-1", "property-1");
 
@@ -74,7 +75,7 @@ namespace Sakany.Tests.Services
         {
             using var context = CreateContext();
             await SeedAsync(context);
-            var service = new WishlistService(context);
+            var service = new WishlistService(new WishlistRepository(context));
             await service.AddAsync("tenant-1", "property-1");
 
             var result = await service.AddAsync("tenant-1", "property-1");
@@ -88,7 +89,7 @@ namespace Sakany.Tests.Services
         {
             using var context = CreateContext();
             await SeedAsync(context);
-            var service = new WishlistService(context);
+            var service = new WishlistService(new WishlistRepository(context));
 
             var result = await service.AddAsync("tenant-1", "missing-property");
 
@@ -101,7 +102,7 @@ namespace Sakany.Tests.Services
         {
             using var context = CreateContext();
             await SeedAsync(context);
-            var service = new WishlistService(context);
+            var service = new WishlistService(new WishlistRepository(context));
             await service.AddAsync("tenant-1", "property-1");
 
             var removed = await service.RemoveAsync("tenant-1", "property-1");
@@ -115,7 +116,7 @@ namespace Sakany.Tests.Services
         {
             using var context = CreateContext();
             await SeedAsync(context);
-            var service = new WishlistService(context);
+            var service = new WishlistService(new WishlistRepository(context));
 
             var removed = await service.RemoveAsync("tenant-1", "property-1");
 
@@ -127,7 +128,7 @@ namespace Sakany.Tests.Services
         {
             using var context = CreateContext();
             await SeedAsync(context);
-            var service = new WishlistService(context);
+            var service = new WishlistService(new WishlistRepository(context));
             await service.AddAsync("tenant-1", "property-1");
 
             var wishlist = await service.GetUserWishlistAsync("tenant-1");

@@ -1,65 +1,52 @@
-using Microsoft.EntityFrameworkCore;
-using Sakany.Data;
 using Sakany.Models;
+using Sakany.Repositories;
 
 namespace Sakany.Services
 {
     public class WishlistService : IWishlistService
     {
-        private readonly SakanyDbContext _context;
+        private readonly IWishlistRepository _wishlistRepository;
 
-        public WishlistService(SakanyDbContext context)
+        public WishlistService(IWishlistRepository wishlistRepository)
         {
-            _context = context;
+            _wishlistRepository = wishlistRepository;
         }
 
         public async Task<List<Wishlist>> GetUserWishlistAsync(string userId)
         {
-            return await _context.Wishlist
-                .Include(w => w.Property)
-                    .ThenInclude(p => p.Image)
-                .Include(w => w.Property)
-                    .ThenInclude(p => p.Owner)
-                .Where(w => w.UserID == userId)
-                .OrderByDescending(w => w.DateAdded)
-                .ToListAsync();
+            return await _wishlistRepository.GetByUserAsync(userId);
         }
 
         public async Task<WishlistAddResult> AddAsync(string userId, string propertyId)
         {
-            var exists = await _context.Wishlist
-                .AnyAsync(w => w.UserID == userId && w.PropertyID == propertyId);
+            var exists = await _wishlistRepository.ExistsAsync(userId, propertyId);
 
             if (exists)
                 return WishlistAddResult.AlreadyExists;
 
-            var propertyExists = await _context.Property
-                .AnyAsync(p => p.ID == propertyId);
+            var propertyExists = await _wishlistRepository.PropertyExistsAsync(propertyId);
 
             if (!propertyExists)
                 return WishlistAddResult.PropertyNotFound;
 
-            _context.Add(new Wishlist
+            await _wishlistRepository.AddAsync(new Wishlist
             {
                 UserID = userId,
                 PropertyID = propertyId,
                 DateAdded = DateTime.Now
             });
-            await _context.SaveChangesAsync();
 
             return WishlistAddResult.Added;
         }
 
         public async Task<bool> RemoveAsync(string userId, string propertyId)
         {
-            var item = await _context.Wishlist
-                .FirstOrDefaultAsync(w => w.UserID == userId && w.PropertyID == propertyId);
+            var item = await _wishlistRepository.GetAsync(userId, propertyId);
 
             if (item == null)
                 return false;
 
-            _context.Wishlist.Remove(item);
-            await _context.SaveChangesAsync();
+            await _wishlistRepository.RemoveAsync(item);
             return true;
         }
     }
