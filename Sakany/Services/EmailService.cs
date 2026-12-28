@@ -4,7 +4,7 @@ using MimeKit;
 
 namespace Sakany.Services
 {
-    public class EmailService
+    public class EmailService : IEmailService
     {
         private readonly IConfiguration _config;
 

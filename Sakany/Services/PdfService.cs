@@ -5,7 +5,7 @@ using Sakany.Models;
 
 namespace Sakany.Services
 {
-    public class PdfService
+    public class PdfService : IPdfService
     {
         public PdfService()
         {

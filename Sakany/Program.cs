@@ -41,8 +41,9 @@ namespace Sakany
                 new SynchronizedConverter(new PdfTools()));
 
             // ── CUSTOM SERVICES ───────────────────────────
-            builder.Services.AddScoped<PdfService>();
-            builder.Services.AddScoped<EmailService>();
+           	builder.Services.AddScoped<IPdfService, PdfService>();
+	     	builder.Services.AddScoped<IEmailService, EmailService>();
+ 		builder.Services.AddScoped<IRentalRequestService, RentalRequestService>();
             builder.Services.AddScoped<INotificationService, NotificationService>();
             builder.Services.AddScoped<IWishlistService, WishlistService>();
 		builder.Services.AddScoped<IAmenityService, AmenityService>();
@@ -53,7 +54,7 @@ namespace Sakany
 		builder.Services.AddScoped<IUserService, UserService>();
 		builder.Services.AddScoped<IAccountService, AccountService>();
 		builder.Services.AddScoped<IPropertyService, PropertyService>();
-
+		
             // ─────────────────────────────────────────────
             var app = builder.Build();
             // ─────────────────────────────────────────────
