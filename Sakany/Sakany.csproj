@@ -29,4 +29,9 @@
   <ItemGroup>
     <None Remove="Services\" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sakany.Core\Sakany.Core.csproj" />
+    <ProjectReference Include="..\Sakany.Data\Sakany.Data.csproj" />
+  </ItemGroup>
 </Project>

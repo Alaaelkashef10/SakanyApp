@@ -1,4 +1,6 @@
 <Solution>
+  <Project Path="Sakany.Core/Sakany.Core.csproj" />
+  <Project Path="Sakany.Data/Sakany.Data.csproj" />
   <Project Path="Sakany.Tests/Sakany.Tests.csproj" />
   <Project Path="Sakany/Sakany.csproj" />
 </Solution>
