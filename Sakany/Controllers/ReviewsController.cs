@@ -1,46 +1,30 @@
-﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
-using Sakany.Data;
 using Sakany.Models;
+using Sakany.Services;
 
 namespace Sakany.Controllers
 {
     public class ReviewsController : Controller
     {
-        private readonly SakanyDbContext _context;
+        private readonly IReviewService _reviewService;
 
-        public ReviewsController(SakanyDbContext context)
+        public ReviewsController(IReviewService reviewService)
         {
-            _context = context;
+            _reviewService = reviewService;
         }
 
         private string? SessionUserID => HttpContext.Session.GetString("UserID");
         private string? SessionRole => HttpContext.Session.GetString("UserRole");
         private bool IsLoggedIn => SessionUserID != null;
-        private bool IsAdmin => SessionRole == "Admin";
         private bool IsOwner => SessionRole == "Owner";
         private bool IsTenant => SessionRole == "Tenant";
 
-        // ── INDEX ─────────────────────────────────────────
         public async Task<IActionResult> Index(int pageNumber = 1)
         {
-            int pageSize = 9;
-
-            var query = _context.Review
-                .Include(r => r.Client)
-                .Include(r => r.Property)
-                .Include(r => r.Request)
-                .AsQueryable();
-
-            if (IsOwner)
-                query = query.Where(r => r.Property.OwnerID == SessionUserID);
-            else if (IsTenant)
-                query = query.Where(r => r.ClientID == SessionUserID);
-
-            // ── PAGINATION ────────────────────────────────
-            var paginatedResult = await PaginatedList<Review>.CreateAsync(
-                query.OrderByDescending(r => r.Date), pageNumber, pageSize);
+            var paginatedResult = await _reviewService.GetReviewsAsync(
+                SessionUserID, SessionRole, pageNumber, pageSize: 9);
 
             ViewBag.CurrentPage = paginatedResult.PageIndex;
             ViewBag.TotalPages = paginatedResult.TotalPages;
@@ -49,17 +33,11 @@ namespace Sakany.Controllers
             return View(paginatedResult.Items);
         }
 
-        // ── DETAILS ───────────────────────────────────────
         public async Task<IActionResult> Details(string id)
         {
             if (id == null) return NotFound();
 
-            var review = await _context.Review
-                .Include(r => r.Client)
-                .Include(r => r.Property)
-                .Include(r => r.Request)
-                .FirstOrDefaultAsync(m => m.ID == id);
-
+            var review = await _reviewService.GetByIdAsync(id);
             if (review == null) return NotFound();
 
             if (IsTenant && review.ClientID != SessionUserID)
@@ -71,24 +49,16 @@ namespace Sakany.Controllers
             return View(review);
         }
 
-        // ── CREATE ────────────────────────────────────────
         public async Task<IActionResult> Create(string? requestId, string? propertyId)
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
-
             if (!IsTenant)
             {
                 TempData["Error"] = "Only tenants can write reviews.";
                 return RedirectToAction(nameof(Index));
             }
 
-            var approvedRequests = await _context.Request
-                .Include(r => r.Property)
-                .Where(r => r.ClientID == SessionUserID &&
-                            r.Status == RequestStatus.Approved &&
-                            !_context.Review.Any(rv => rv.RequestID == r.ID))
-                .ToListAsync();
-
+            var approvedRequests = await _reviewService.GetReviewableRequestsAsync(SessionUserID!);
             if (!approvedRequests.Any())
             {
                 TempData["Error"] = "You need an approved rental request to leave a review.";
@@ -128,43 +98,24 @@ namespace Sakany.Controllers
             ModelState.Remove("ClientID");
             ModelState.Remove("PropertyID");
 
-            var request = await _context.Request
-                .Include(r => r.Property)
-                .FirstOrDefaultAsync(r => r.ID == review.RequestID);
-
-            if (request == null || request.ClientID != SessionUserID)
-                ModelState.AddModelError("", "Invalid request selected.");
-            else if (request.Status != RequestStatus.Approved)
-                ModelState.AddModelError("", "You can only review properties with an approved request.");
-            else
-            {
-                var alreadyReviewed = await _context.Review
-                    .AnyAsync(r => r.RequestID == review.RequestID);
-                if (alreadyReviewed)
-                    ModelState.AddModelError("", "You have already reviewed this request.");
-            }
-
             if (ModelState.IsValid)
             {
-                review.ID = Guid.NewGuid().ToString();
-                review.ClientID = SessionUserID!;
-                review.PropertyID = request!.PropertyID;
-                review.Date = DateTime.Now;
+                var result = await _reviewService.CreateAsync(review, SessionUserID!);
+                if (result == ReviewCreateResult.Created)
+                {
+                    TempData["Success"] = "Review submitted successfully!";
+                    return RedirectToAction(nameof(Index));
+                }
 
-                _context.Add(review);
-                await _context.SaveChangesAsync();
-
-                TempData["Success"] = "Review submitted successfully!";
-                return RedirectToAction(nameof(Index));
+                ModelState.AddModelError("", result switch
+                {
+                    ReviewCreateResult.InvalidRequest => "Invalid request selected.",
+                    ReviewCreateResult.RequestNotApproved => "You can only review properties with an approved request.",
+                    _ => "You have already reviewed this request."
+                });
             }
 
-            var approvedRequests = await _context.Request
-                .Include(r => r.Property)
-                .Where(r => r.ClientID == SessionUserID &&
-                            r.Status == RequestStatus.Approved &&
-                            !_context.Review.Any(rv => rv.RequestID == r.ID))
-                .ToListAsync();
-
+            var approvedRequests = await _reviewService.GetReviewableRequestsAsync(SessionUserID!);
             ViewData["RequestID"] = new SelectList(
                 approvedRequests.Select(r => new { r.ID, Display = r.Property?.Address ?? r.ID }),
                 "ID", "Display", review.RequestID);
@@ -172,16 +123,12 @@ namespace Sakany.Controllers
             return View(review);
         }
 
-        // ── EDIT ──────────────────────────────────────────
         public async Task<IActionResult> Edit(string id)
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
             if (id == null) return NotFound();
 
-            var review = await _context.Review
-                .Include(r => r.Property)
-                .FirstOrDefaultAsync(r => r.ID == id);
-
+            var review = await _reviewService.GetByIdAsync(id);
             if (review == null) return NotFound();
 
             if (IsTenant && review.ClientID != SessionUserID)
@@ -218,27 +165,18 @@ namespace Sakany.Controllers
             {
                 try
                 {
-                    var original = await _context.Review.AsNoTracking().FirstOrDefaultAsync(r => r.ID == id);
-                    if (original == null) return NotFound();
-
-                    if (IsTenant && original.ClientID != SessionUserID)
+                    var result = await _reviewService.UpdateAsync(id, review, SessionUserID, IsTenant);
+                    if (result == ReviewUpdateResult.NotFound) return NotFound();
+                    if (result == ReviewUpdateResult.NotOwner)
                     {
                         TempData["Error"] = "You can only edit your own reviews.";
                         return RedirectToAction(nameof(Index));
                     }
-
-                    review.ClientID = original.ClientID;
-                    review.PropertyID = original.PropertyID;
-                    review.RequestID = original.RequestID;
-                    review.Date = original.Date;
-
-                    _context.Update(review);
-                    await _context.SaveChangesAsync();
                     TempData["Success"] = "Review updated.";
                 }
                 catch (DbUpdateConcurrencyException)
                 {
-                    if (!_context.Review.Any(e => e.ID == id)) return NotFound();
+                    if (!_reviewService.Exists(id)) return NotFound();
                     throw;
                 }
                 return RedirectToAction(nameof(Index));
@@ -247,17 +185,12 @@ namespace Sakany.Controllers
             return View(review);
         }
 
-        // ── DELETE ────────────────────────────────────────
         public async Task<IActionResult> Delete(string id)
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
             if (id == null) return NotFound();
 
-            var review = await _context.Review
-                .Include(r => r.Client)
-                .Include(r => r.Property)
-                .FirstOrDefaultAsync(m => m.ID == id);
-
+            var review = await _reviewService.GetByIdAsync(id);
             if (review == null) return NotFound();
 
             if (IsTenant && review.ClientID != SessionUserID)
@@ -281,22 +214,16 @@ namespace Sakany.Controllers
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
             if (IsOwner) return Forbid();
 
-            var review = await _context.Review.FindAsync(id);
-            if (review != null)
+            var result = await _reviewService.DeleteAsync(id, SessionUserID, IsTenant);
+            if (result == ReviewUpdateResult.NotOwner)
             {
-                if (IsTenant && review.ClientID != SessionUserID)
-                {
-                    TempData["Error"] = "You can only delete your own reviews.";
-                    return RedirectToAction(nameof(Index));
-                }
-                _context.Review.Remove(review);
-                await _context.SaveChangesAsync();
-                TempData["Success"] = "Review deleted.";
+                TempData["Error"] = "You can only delete your own reviews.";
+                return RedirectToAction(nameof(Index));
             }
+            if (result == ReviewUpdateResult.Updated)
+                TempData["Success"] = "Review deleted.";
 
             return RedirectToAction(nameof(Index));
         }
-
-        private bool ReviewExists(string id) => _context.Review.Any(e => e.ID == id);
     }
 }
