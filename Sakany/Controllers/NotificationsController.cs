@@ -1,46 +1,37 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
-using Sakany.Data;
 using Sakany.Models;
+using Sakany.Services;
 
 namespace Sakany.Controllers
 {
     public class NotificationsController : Controller
     {
-        private readonly SakanyDbContext _context;
-		
+        private readonly INotificationService _notificationService;
 
-        public NotificationsController(SakanyDbContext context)
+        public NotificationsController(INotificationService notificationService)
         {
-            _context = context;
+            _notificationService = notificationService;
         }
-		
-		private string? SessionUserID => HttpContext.Session.GetString("UserID");
+
+        private string? SessionUserID => HttpContext.Session.GetString("UserID");
         private bool IsLoggedIn => SessionUserID != null;
-		
-        // GET: Notifications
+
         public async Task<IActionResult> Index()
         {
-			 if (!IsLoggedIn) return RedirectToAction("Login", "Account");
-            var notifications = await _context.Notification
-                .Where(n => n.UserID == SessionUserID)
-                .OrderByDescending(n => n.CreatedAt)
-                .ToListAsync();
-            return View(notifications);
+            if (!IsLoggedIn) return RedirectToAction("Login", "Account");
+
+            return View(await _notificationService.GetUserNotificationsAsync(SessionUserID!));
         }
-		
-		[HttpPost]
+
+        [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> MarkRead(string id)
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
-            var n = await _context.Notification.FirstOrDefaultAsync(x => x.ID == id && x.UserID == SessionUserID);
-            if (n != null) { n.IsRead = true; await _context.SaveChangesAsync(); }
+
+            await _notificationService.MarkReadAsync(id, SessionUserID!);
             return RedirectToAction(nameof(Index));
         }
 
@@ -49,120 +40,83 @@ namespace Sakany.Controllers
         public async Task<IActionResult> MarkAllRead()
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
-            var list = await _context.Notification.Where(n => n.UserID == SessionUserID && !n.IsRead).ToListAsync();
-            list.ForEach(n => n.IsRead = true);
-            await _context.SaveChangesAsync();
+
+            await _notificationService.MarkAllReadAsync(SessionUserID!);
             TempData["Success"] = "All notifications marked as read.";
             return RedirectToAction(nameof(Index));
         }
 
-        // GET: Notifications/Details/5
         public async Task<IActionResult> Details(string id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
+            if (id == null) return NotFound();
 
-            var notification = await _context.Notification
-                .Include(n => n.User)
-                .FirstOrDefaultAsync(m => m.ID == id);
-            if (notification == null)
-            {
-                return NotFound();
-            }
+            var notification = await _notificationService.GetByIdAsync(id, includeUser: true);
+            if (notification == null) return NotFound();
 
             return View(notification);
         }
 
-        // GET: Notifications/Create
-        public IActionResult Create()
+        public async Task<IActionResult> Create()
         {
-            ViewData["UserID"] = new SelectList(_context.User, "ID", "Name");
+            ViewData["UserID"] = new SelectList(await _notificationService.GetUsersAsync(), "ID", "Name");
             return View();
         }
 
-        // POST: Notifications/Create
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Create([Bind("ID,UserID,Title,Body,IsRead,CreatedAt")] Notification notification)
         {
             if (ModelState.IsValid)
             {
-                _context.Add(notification);
-                await _context.SaveChangesAsync();
+                await _notificationService.CreateAsync(notification);
                 return RedirectToAction(nameof(Index));
             }
-            ViewData["UserID"] = new SelectList(_context.User, "ID", "Name", notification.UserID);
+            ViewData["UserID"] = new SelectList(await _notificationService.GetUsersAsync(), "ID", "Name", notification.UserID);
             return View(notification);
         }
 
-        // GET: Notifications/Edit/5
         public async Task<IActionResult> Edit(string id)
         {
-            if (id == null)
-            {
-                return NotFound();
-            }
+            if (id == null) return NotFound();
 
-            var notification = await _context.Notification.FindAsync(id);
-            if (notification == null)
-            {
-                return NotFound();
-            }
-            ViewData["UserID"] = new SelectList(_context.User, "ID", "Name", notification.UserID);
+            var notification = await _notificationService.GetByIdAsync(id);
+            if (notification == null) return NotFound();
+
+            ViewData["UserID"] = new SelectList(await _notificationService.GetUsersAsync(), "ID", "Name", notification.UserID);
             return View(notification);
         }
 
-        // POST: Notifications/Edit/5
-        // To protect from overposting attacks, enable the specific properties you want to bind to.
-        // For more details, see http://go.microsoft.com/fwlink/?LinkId=317598.
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Edit(string id, [Bind("ID,UserID,Title,Body,IsRead,CreatedAt")] Notification notification)
         {
-            if (id != notification.ID)
-            {
-                return NotFound();
-            }
+            if (id != notification.ID) return NotFound();
 
             if (ModelState.IsValid)
             {
                 try
                 {
-                    _context.Update(notification);
-                    await _context.SaveChangesAsync();
+                    await _notificationService.UpdateAsync(notification);
                 }
                 catch (DbUpdateConcurrencyException)
                 {
-                    if (!NotificationExists(notification.ID))
-                    {
+                    if (!_notificationService.Exists(notification.ID))
                         return NotFound();
-                    }
-                    else
-                    {
-                        throw;
-                    }
+                    throw;
                 }
                 return RedirectToAction(nameof(Index));
             }
-            ViewData["UserID"] = new SelectList(_context.User, "ID", "ID", notification.UserID);
+            ViewData["UserID"] = new SelectList(await _notificationService.GetUsersAsync(), "ID", "ID", notification.UserID);
             return View(notification);
         }
 
-        // GET: Notifications/Delete/5
-
-
-        // POST: Notifications/Delete/5
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Delete(string id)
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
-            var n = await _context.Notification.FirstOrDefaultAsync(x => x.ID == id && x.UserID == SessionUserID);
-            if (n != null) { _context.Notification.Remove(n); await _context.SaveChangesAsync(); }
+
+            await _notificationService.DeleteAsync(id, SessionUserID!);
             return RedirectToAction(nameof(Index));
         }
 
@@ -171,9 +125,8 @@ namespace Sakany.Controllers
         public async Task<IActionResult> ClearAll()
         {
             if (!IsLoggedIn) return RedirectToAction("Login", "Account");
-            var all = await _context.Notification.Where(n => n.UserID == SessionUserID).ToListAsync();
-            _context.Notification.RemoveRange(all);
-            await _context.SaveChangesAsync();
+
+            await _notificationService.ClearAllAsync(SessionUserID!);
             TempData["Success"] = "All cleared.";
             return RedirectToAction(nameof(Index));
         }
@@ -181,12 +134,8 @@ namespace Sakany.Controllers
         public async Task<IActionResult> UnreadCount()
         {
             if (!IsLoggedIn) return Json(0);
-            return Json(await _context.Notification.CountAsync(n => n.UserID == SessionUserID && !n.IsRead));
-        }
-		
-        private bool NotificationExists(string id)
-        {
-            return _context.Notification.Any(e => e.ID == id);
+
+            return Json(await _notificationService.GetUnreadCountAsync(SessionUserID!));
         }
     }
 }
